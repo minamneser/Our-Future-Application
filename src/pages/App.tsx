@@ -13,7 +13,10 @@ type ToastMessage = { text: string; error?: boolean } | null;
 
 const money = (value: number) => new Intl.NumberFormat("en-EG", { maximumFractionDigits: 0 }).format(value || 0);
 const currency = (value: number) => `${money(value)} EGP`;
-const monthNow = () => new Date().toISOString().slice(0, 7);
+const monthNow = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+};
 
 const roomCategories = ["Living Room", "Master Bedroom", "Kids Room", "Kitchen", "Bathroom", "Balcony", "Carpets & Curtains", "Lighting", "Small Essentials"];
 const finishingCategories = ["Walls", "Flooring", "Electricity", "Plumbing", "Marble & Woodwork", "Contractors"];
@@ -37,7 +40,7 @@ const sectionForPage: Partial<Record<Page, Section>> = { rooms: "ROOM", finishin
 const iconFor: Record<Page, typeof Home> = { dashboard: LayoutDashboard, rooms: Home, finishing: Building2, engagement: Heart, wedding: Sparkles, groom: Shirt, bride: Flower2, shared: UsersRound, cashflow: Wallet, settings: Settings };
 
 function IconButton({ children, label, onClick }: { children: React.ReactNode; label: string; onClick: () => void }) {
-  return <button className="icon-button" aria-label={label} title={label} onClick={onClick}>{children}</button>;
+  return <button type="button" className="icon-button" aria-label={label} title={label} onClick={onClick}>{children}</button>;
 }
 
 export function App() {
@@ -134,7 +137,7 @@ export function App() {
       </div></div>
     </main>
     {selected.length > 0 && page !== "dashboard" && page !== "settings" && page !== "cashflow" && <div className="selected-bar"><div className="selected-info"><strong>{currency(selectedCost)}</strong><span>{selected.length} {t.selectedItems} · {t.selectedTotal}</span></div><div className="selected-info"><strong>{money(selectedGroom)} / {money(selectedBride)}</strong><span>Groom / Bride split</span></div><button className="button" onClick={() => void onBulk(undefined, "BOUGHT")}>{t.markBought}</button><button className="button secondary" onClick={() => void onBulk("GROOM")}>{t.assignGroom}</button><button className="button secondary" onClick={() => void onBulk("BRIDE")}>{t.assignBride}</button><button className="button secondary" onClick={() => void onBulk("SHARED")}>{t.assignShared}</button><button className="icon-button" onClick={() => setSelected([])} aria-label={t.clear}><X size={14} /></button></div>}
-    {editing !== undefined && <ItemDialog t={t} initial={editing} section={currentSection ?? (page === "groom" ? "GROOM_PERSONAL" : page === "bride" ? "BRIDE_PERSONAL" : "ROOM")} defaultCategory={category} onClose={() => setEditing(undefined)} onSave={async (item) => { setEditing(undefined); await refresh(); showToast(item.id ? t.saveOkay : t.saveOkay); }} />}
+    {editing !== undefined && <ItemDialog t={t} initial={editing} section={currentSection ?? (page === "groom" ? "GROOM_PERSONAL" : page === "bride" ? "BRIDE_PERSONAL" : "ROOM")} defaultCategory={category} onClose={() => setEditing(undefined)} onRefresh={refresh} onSave={async () => { setEditing(undefined); await refresh(); showToast(t.saveOkay); }} />}
     {packageOpen && currentSection && <PackageDialog t={t} section={currentSection} items={sectionItems} selected={selected} onClose={() => setPackageOpen(false)} onSave={async (data) => { await window.marriage.packages.create(data); setPackageOpen(false); setSelected([]); await refresh(); showToast(t.packageCreated); }} />}
     {editingBundle && <BundleEditDialog t={t} bundle={editingBundle} onClose={() => setEditingBundle(null)} onSave={async (data) => { await window.marriage.packages.update(editingBundle.id, data); setEditingBundle(null); await refresh(); showToast(t.saveOkay); }} />}
     {financeDialog && <FinanceDialog t={t} kind={financeDialog} items={items} onClose={() => setFinanceDialog(null)} onSave={async () => { setFinanceDialog(null); await refresh(); showToast(t.saveOkay); }} />}
@@ -207,7 +210,7 @@ function PayerPage({ t, page, title, items, allItems, selected, setSelected, sea
   </>;
 }
 
-function ItemDialog({ t, initial, section, defaultCategory, onClose, onSave }: { t: typeof text.en | typeof text.ar; initial: Item | null; section: Section; defaultCategory: string; onClose: () => void; onSave: (item: Item) => Promise<void> }) {
+function ItemDialog({ t, initial, section, defaultCategory, onClose, onRefresh, onSave }: { t: typeof text.en | typeof text.ar; initial: Item | null; section: Section; defaultCategory: string; onClose: () => void; onRefresh: () => Promise<void>; onSave: (item: Item) => Promise<void> }) {
   const [item, setItem] = useState<Partial<Item>>(() => initial ? { ...initial } : { title: "", section, sub_category: defaultCategory, payer: section === "GROOM_PERSONAL" ? "GROOM" : section === "BRIDE_PERSONAL" ? "BRIDE" : "SHARED", groom_share_pct: section === "GROOM_PERSONAL" ? 100 : section === "BRIDE_PERSONAL" ? 0 : 50, status: "RESEARCHING", include_in_ayma: false, notes: "" });
   const [options, setOptions] = useState<ItemOption[]>([]);
   const [option, setOption] = useState({ vendor_name: "", brand_model: "", price: "", link_url: "", pros_cons_note: "", image_path: "" });
@@ -245,20 +248,24 @@ function ItemDialog({ t, initial, section, defaultCategory, onClose, onSave }: {
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not save item."); }
     finally { setBusy(false); }
   }
-  async function addOption(event: FormEvent) {
-    event.preventDefault();
+  async function addOption() {
     if (!item.id || !option.brand_model.trim()) { setError("Save the item and name this option first."); return; }
     setBusy(true); setError("");
     try {
       const created = await window.marriage.options.create({ item_id: item.id, vendor_name: option.vendor_name, brand_model: option.brand_model.trim(), price: Number(option.price || 0), link_url: option.link_url, pros_cons_note: option.pros_cons_note, image_path: option.image_path || null });
       setOptions((list) => [...list, created]); setOption({ vendor_name: "", brand_model: "", price: "", link_url: "", pros_cons_note: "", image_path: "" });
+      if (created.is_chosen) setItem((previous) => ({ ...previous, selected_option_id: created.id }));
+      await onRefresh();
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not add option."); }
     finally { setBusy(false); }
   }
   async function choose(optionId: number) {
-    await window.marriage.options.choose(optionId);
-    setOptions(await window.marriage.options.list(item.id!));
-    setItem((previous) => ({ ...previous, selected_option_id: optionId }));
+    try {
+      await window.marriage.options.choose(optionId);
+      setOptions(await window.marriage.options.list(item.id!));
+      setItem((previous) => ({ ...previous, selected_option_id: optionId }));
+      await onRefresh();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not choose this option."); }
   }
   async function deleteItem() {
     if (!initial?.id || !window.confirm(`Remove “${initial.title}” and its vendor options?`)) return;
@@ -279,8 +286,8 @@ function ItemDialog({ t, initial, section, defaultCategory, onClose, onSave }: {
       <div className="field full"><label className="check-line"><input type="checkbox" checked={Boolean(item.include_in_ayma)} onChange={(event) => setItem({ ...item, include_in_ayma: event.target.checked })} />{t.included} in Ayma / Qa’ima export</label></div>
     </div>
     {item.section === "FINISHING" && <><div className="modal-section-title"><span>Measurements & contractor</span></div><div className="form-grid"><NumberField label="Area (m²)" value={measurement.area_sqm} onChange={(value) => setMeasurement({ ...measurement, area_sqm: value })} /><NumberField label="Unit price (EGP)" value={measurement.unit_price} onChange={(value) => setMeasurement({ ...measurement, unit_price: value })} /><NumberField label="Fabrication cost (EGP)" value={measurement.fabrication_cost} onChange={(value) => setMeasurement({ ...measurement, fabrication_cost: value })} /><NumberField label="Paid deposit (EGP)" value={measurement.paid_deposit} onChange={(value) => setMeasurement({ ...measurement, paid_deposit: value })} /><div className="field"><label>Contractor name</label><input value={measurement.contractor_name ?? ""} onChange={(event) => setMeasurement({ ...measurement, contractor_name: event.target.value })} /></div><div className="field"><label>Contractor phone</label><input type="tel" value={measurement.contractor_phone ?? ""} onChange={(event) => setMeasurement({ ...measurement, contractor_phone: event.target.value })} /></div></div></>}
-    {initial?.id && <><div className="modal-section-title"><span>{t.compare} · {options.length}</span><span className="field-hint">{t.compareHint}</span></div>{options.length ? <div className="option-grid">{options.map((entry) => <OptionCard key={entry.id} option={entry} t={t} onChoose={() => void choose(entry.id)} onRemove={async () => { if (window.confirm("Remove this option?")) { await window.marriage.options.remove(entry.id); setOptions(await window.marriage.options.list(initial.id)); } }} />)}</div> : <div className="callout"><Images size={15} />{t.optionsEmpty}. Add vendor prices and photos to compare.</div>}
-      <form className="form-grid" onSubmit={addOption} style={{ marginTop: 14 }}><div className="field"><label>Option / model</label><input required value={option.brand_model} onChange={(event) => setOption({ ...option, brand_model: event.target.value })} placeholder="Model or package name" /></div><div className="field"><label>Store / vendor</label><input value={option.vendor_name} onChange={(event) => setOption({ ...option, vendor_name: event.target.value })} placeholder="Vendor name" /></div><div className="field"><label>Price (EGP)</label><input min="0" type="number" value={option.price} onChange={(event) => setOption({ ...option, price: event.target.value })} placeholder="0" /></div><div className="field"><label>Vendor link</label><input type="url" value={option.link_url} onChange={(event) => setOption({ ...option, link_url: event.target.value })} placeholder="https://" /></div><div className="field full"><label>Notes / pros & cons</label><input value={option.pros_cons_note} onChange={(event) => setOption({ ...option, pros_cons_note: event.target.value })} placeholder="Warranty, delivery, what stands out…" /></div><div className="field full"><label className="image-drop" onDragOver={(event) => event.preventDefault()} onDrop={dropPhoto}><Upload size={15} />{option.image_path ? `${option.image_path} · ${t.copied}` : t.imageAdd}<input type="file" accept="image/*" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) void savePhoto(file); }} /></label></div><div className="field full" style={{ alignItems: "flex-end" }}><button className="button small" disabled={busy}><Plus size={13} />{t.addOption}</button></div></form></>}
+    {initial?.id && <><div className="modal-section-title"><span>{t.compare} · {options.length}</span><span className="field-hint">{t.compareHint}</span></div>{options.length ? <div className="option-grid">{options.map((entry) => <OptionCard key={entry.id} option={entry} t={t} onChoose={() => void choose(entry.id)} onRemove={async () => { if (!window.confirm("Remove this option?")) return; try { await window.marriage.options.remove(entry.id); setOptions(await window.marriage.options.list(initial.id)); await onRefresh(); } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not remove this option."); } }} />)}</div> : <div className="callout"><Images size={15} />{t.optionsEmpty}. Add vendor prices to compare. The first option becomes the current price.</div>}
+      <div className="form-grid" style={{ marginTop: 14 }} onKeyDown={(event) => { if (event.key === "Enter" && event.target instanceof HTMLInputElement) { event.preventDefault(); void addOption(); } }}><div className="field"><label>Option / model</label><input required value={option.brand_model} onChange={(event) => setOption({ ...option, brand_model: event.target.value })} placeholder="Model or package name" /></div><div className="field"><label>Store / vendor</label><input value={option.vendor_name} onChange={(event) => setOption({ ...option, vendor_name: event.target.value })} placeholder="Vendor name" /></div><div className="field"><label>Price (EGP)</label><input min="0" type="number" value={option.price} onChange={(event) => setOption({ ...option, price: event.target.value })} placeholder="0" /></div><div className="field"><label>Vendor link</label><input type="url" value={option.link_url} onChange={(event) => setOption({ ...option, link_url: event.target.value })} placeholder="https://" /></div><div className="field full"><label>Notes / pros & cons</label><input value={option.pros_cons_note} onChange={(event) => setOption({ ...option, pros_cons_note: event.target.value })} placeholder="Warranty, delivery, what stands out…" /></div><div className="field full"><label className="image-drop" onDragOver={(event) => event.preventDefault()} onDrop={dropPhoto}><Upload size={15} />{option.image_path ? `${option.image_path} · ${t.copied}` : t.imageAdd}<input type="file" accept="image/*" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) void savePhoto(file); }} /></label></div><div className="field full" style={{ alignItems: "flex-end" }}><button type="button" className="button small" disabled={busy || !option.brand_model.trim()} onClick={() => void addOption()}><Plus size={13} />{t.addOption}</button></div></div></>}
     {error && <div className="callout" style={{ marginTop: 14, borderColor: "#edd4d0", background: "#fbf0ee", color: "#98534d" }} role="alert">{error}</div>}</div>
     <div className="modal-foot"><div>{initial?.id && <button type="button" className="button danger small" onClick={() => void deleteItem()}><Trash2 size={13} />{t.delete}</button>}</div><div className="modal-foot-right"><button type="button" className="button secondary" onClick={onClose}>{t.cancel}</button><button className="button" disabled={busy}><Save size={14} />{busy ? "Saving…" : t.save}</button></div></div>
   </form></div>;
@@ -305,7 +312,6 @@ function BundleEditDialog({ t, bundle, onClose, onSave }: { t: typeof text.en | 
   const [payer, setPayer] = useState<Payer>(bundle.payer);
   const [share, setShare] = useState(String(bundle.groom_share_pct));
   const [notes, setNotes] = useState(bundle.notes);
-  const [chosen, setChosen] = useState(bundle.is_chosen);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -316,7 +322,6 @@ function BundleEditDialog({ t, bundle, onClose, onSave }: { t: typeof text.en | 
     setPayer(bundle.payer);
     setShare(String(bundle.groom_share_pct));
     setNotes(bundle.notes);
-    setChosen(bundle.is_chosen);
   }, [bundle]);
 
   async function submit(event: FormEvent) {
@@ -324,7 +329,7 @@ function BundleEditDialog({ t, bundle, onClose, onSave }: { t: typeof text.en | 
     setBusy(true);
     setError("");
     try {
-      await onSave({ title, vendor_name: vendor, total_price: Number(price), payer, groom_share_pct: Number(share), notes, is_chosen: chosen });
+      await onSave({ title, vendor_name: vendor, total_price: Number(price), payer, groom_share_pct: Number(share), notes });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not save this package.");
     } finally {
@@ -332,7 +337,7 @@ function BundleEditDialog({ t, bundle, onClose, onSave }: { t: typeof text.en | 
     }
   }
 
-  return <div className="modal-backdrop"><form className="modal narrow" onSubmit={(event) => void submit(event)}><div className="modal-head"><div><h2>Edit package</h2><p>Update its price and payer responsibility.</p></div><IconButton label={t.close} onClick={onClose}><X size={16} /></IconButton></div><div className="modal-body"><div className="form-grid"><div className="field full"><label>{t.item} / package name</label><input required value={title} onChange={(event) => setTitle(event.target.value)} /></div><div className="field"><label>Vendor</label><input value={vendor} onChange={(event) => setVendor(event.target.value)} /></div><div className="field"><label>{t.packageTotal} (EGP)</label><input required type="number" min="0" value={price} onChange={(event) => setPrice(event.target.value)} /></div><div className="field"><label>{t.payer}</label><select value={payer} onChange={(event) => setPayer(event.target.value as Payer)}><option value="GROOM">Groom</option><option value="BRIDE">Bride</option><option value="SHARED">Shared</option></select></div><div className="field"><label>{t.groomShare} (%)</label><input type="number" min="0" max="100" value={share} onChange={(event) => setShare(event.target.value)} /></div><div className="field full"><label>{t.notes}</label><textarea value={notes} onChange={(event) => setNotes(event.target.value)} /></div><label className="check-line field full"><input type="checkbox" checked={chosen} onChange={(event) => setChosen(event.target.checked)} />Count this package in totals</label></div>{error && <div role="alert" className="callout" style={{ marginTop: 12 }}>{error}</div>}</div><div className="modal-foot"><div /><div className="modal-foot-right"><button type="button" className="button secondary" onClick={onClose}>{t.cancel}</button><button className="button" disabled={busy}><Save size={14} />{t.saveChanges}</button></div></div></form></div>;
+  return <div className="modal-backdrop"><form className="modal narrow" onSubmit={(event) => void submit(event)}><div className="modal-head"><div><h2>Edit package</h2><p>Update its price and payer responsibility.</p></div><IconButton label={t.close} onClick={onClose}><X size={16} /></IconButton></div><div className="modal-body"><div className="form-grid"><div className="field full"><label>{t.item} / package name</label><input required value={title} onChange={(event) => setTitle(event.target.value)} /></div><div className="field"><label>Vendor</label><input value={vendor} onChange={(event) => setVendor(event.target.value)} /></div><div className="field"><label>{t.packageTotal} (EGP)</label><input required type="number" min="0" value={price} onChange={(event) => setPrice(event.target.value)} /></div><div className="field"><label>{t.payer}</label><select value={payer} onChange={(event) => setPayer(event.target.value as Payer)}><option value="GROOM">Groom</option><option value="BRIDE">Bride</option><option value="SHARED">Shared</option></select></div><div className="field"><label>{t.groomShare} (%)</label><input type="number" min="0" max="100" value={share} onChange={(event) => setShare(event.target.value)} /></div><div className="field full"><label>{t.notes}</label><textarea value={notes} onChange={(event) => setNotes(event.target.value)} /></div></div>{error && <div role="alert" className="callout" style={{ marginTop: 12 }}>{error}</div>}</div><div className="modal-foot"><div /><div className="modal-foot-right"><button type="button" className="button secondary" onClick={onClose}>{t.cancel}</button><button className="button" disabled={busy}><Save size={14} />{t.saveChanges}</button></div></div></form></div>;
 }
 
 function FinanceDialog({ t, kind, items, onClose, onSave }: { t: typeof text.en | typeof text.ar; kind: "income" | "installment"; items: Item[]; onClose: () => void; onSave: () => Promise<void> }) {

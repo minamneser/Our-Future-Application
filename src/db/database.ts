@@ -142,8 +142,9 @@ export async function initializeDatabase(): Promise<LocalDatabase> {
   const existingData = fs.existsSync(databasePath) ? fs.readFileSync(databasePath) : undefined;
   const raw = existingData ? new sqlModule.Database(new Uint8Array(existingData)) : new sqlModule.Database();
   raw.run("PRAGMA foreign_keys = ON");
-  connection = new LocalDatabase(raw, databasePath);
-  connection.exec(`
+  const database = new LocalDatabase(raw, databasePath);
+  connection = database;
+  database.exec(`
     CREATE TABLE IF NOT EXISTS packages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title TEXT NOT NULL,
@@ -222,6 +223,26 @@ export async function initializeDatabase(): Promise<LocalDatabase> {
     CREATE INDEX IF NOT EXISTS idx_items_planned_month ON items(planned_month);
     CREATE INDEX IF NOT EXISTS idx_options_item ON item_options(item_id);
   `);
+  const missingSelections = database.prepare(`
+    SELECT i.id AS item_id,
+      (SELECT o.id FROM item_options o WHERE o.item_id=i.id ORDER BY o.id LIMIT 1) AS option_id
+    FROM items i
+    WHERE i.selected_option_id IS NULL
+      AND EXISTS (SELECT 1 FROM item_options o WHERE o.item_id=i.id)
+  `).all<{ item_id: number; option_id: number }>();
+  if (missingSelections.length) {
+    const repairSelections = database.transaction(() => {
+      const clearChosen = database.prepare("UPDATE item_options SET is_chosen=0 WHERE item_id=?");
+      const chooseOption = database.prepare("UPDATE item_options SET is_chosen=1 WHERE id=?");
+      const selectOption = database.prepare("UPDATE items SET selected_option_id=? WHERE id=?");
+      for (const row of missingSelections) {
+        clearChosen.run(row.item_id);
+        chooseOption.run(row.option_id);
+        selectOption.run(row.option_id, row.item_id);
+      }
+    });
+    repairSelections();
+  }
   const defaults: Record<string, string> = {
     wedding_month: "2027-06",
     inflation_pct: "0",
@@ -229,9 +250,9 @@ export async function initializeDatabase(): Promise<LocalDatabase> {
     gold_masnaeya: "0",
     language: "en",
   };
-  const addSetting = connection.prepare("INSERT OR IGNORE INTO app_settings(key,value) VALUES(?,?)");
+  const addSetting = database.prepare("INSERT OR IGNORE INTO app_settings(key,value) VALUES(?,?)");
   for (const [key, value] of Object.entries(defaults)) addSetting.run(key, value);
-  return connection;
+  return database;
 }
 
 export function getDatabase(): LocalDatabase {

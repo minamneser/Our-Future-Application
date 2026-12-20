@@ -60,7 +60,8 @@ function monthIsActive(start: string, end: string | null, month: string) {
 
 function buildDashboard() {
   const db = getDatabase();
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  const now = new Date();
+  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const preferences = settings();
   const items = db.prepare(`${itemSelect} ORDER BY i.created_at DESC`).all<Item>();
   const packages = db.prepare("SELECT * FROM packages WHERE is_chosen=1").all<{ total_price: number; payer: Payer; groom_share_pct: number; created_at: string }>();
@@ -93,7 +94,13 @@ function buildDashboard() {
   const incomes = db.prepare("SELECT * FROM income_sources").all<{ amount: number; start_month: string; end_month: string | null }>();
   const installments = db.prepare("SELECT * FROM installments").all<{ monthly_amount: number; remaining_months: number; start_month: string }>();
   const activeIncome = (month: string) => incomes.filter((source) => monthIsActive(source.start_month, source.end_month, month)).reduce((sum, source) => sum + Number(source.amount), 0);
-  const activeInstallments = (month: string) => installments.filter((installment) => installment.start_month <= month && installment.remaining_months > 0).reduce((sum, installment) => sum + Number(installment.monthly_amount), 0);
+  const monthIndex = (month: string) => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1;
+  const currentMonthIndex = monthIndex(currentMonth);
+  const activeInstallments = (month: string) => installments.filter((installment) => {
+    const remainingMonths = Math.max(0, Number(installment.remaining_months));
+    const firstActiveMonth = Math.max(monthIndex(installment.start_month), currentMonthIndex);
+    return remainingMonths > 0 && monthIndex(month) >= firstActiveMonth && monthIndex(month) < firstActiveMonth + remainingMonths;
+  }).reduce((sum, installment) => sum + Number(installment.monthly_amount), 0);
   const forecast = months(currentMonth, 12).map((month) => {
     const income = activeIncome(month);
     const deduction = activeInstallments(month);
@@ -148,14 +155,41 @@ function registerHandlers() {
   });
   ipcMain.handle("options:list", (_event, itemId: number) => db.prepare("SELECT * FROM item_options WHERE item_id=? ORDER BY is_chosen DESC,id").all(itemId));
   ipcMain.handle("options:create", (_event, data: Partial<ItemOption> & { item_id: number }) => {
-    const id = saveRow("item_options", undefined, data as Record<string, unknown>, optionFields);
+    const count = db.prepare("SELECT COUNT(*) AS count FROM item_options WHERE item_id=?").get<{ count: number }>(data.item_id)?.count ?? 0;
+    const choose = count === 0 || data.is_chosen === true;
+    const create = db.transaction(() => {
+      const id = saveRow("item_options", undefined, { ...data, is_chosen: choose }, optionFields);
+      if (choose) {
+        db.prepare("UPDATE item_options SET is_chosen=0 WHERE item_id=?").run(data.item_id);
+        db.prepare("UPDATE item_options SET is_chosen=1 WHERE id=?").run(id);
+        db.prepare("UPDATE items SET selected_option_id=? WHERE id=?").run(id, data.item_id);
+      }
+      return id;
+    });
+    const id = create();
     return db.prepare("SELECT * FROM item_options WHERE id=?").get(id);
   });
   ipcMain.handle("options:update", (_event, id: number, data: Partial<ItemOption>) => {
     saveRow("item_options", id, data as Record<string, unknown>, optionFields);
     return db.prepare("SELECT * FROM item_options WHERE id=?").get(id);
   });
-  ipcMain.handle("options:remove", (_event, id: number) => { db.prepare("UPDATE items SET selected_option_id=NULL WHERE selected_option_id=?").run(id); db.prepare("DELETE FROM item_options WHERE id=?").run(id); });
+  ipcMain.handle("options:remove", (_event, id: number) => {
+    const option = db.prepare("SELECT item_id,is_chosen FROM item_options WHERE id=?").get<{ item_id: number; is_chosen: number }>(id);
+    if (!option) return;
+    const remove = db.transaction(() => {
+      db.prepare("DELETE FROM item_options WHERE id=?").run(id);
+      if (!option.is_chosen) return;
+      const next = db.prepare("SELECT id FROM item_options WHERE item_id=? ORDER BY id LIMIT 1").get<{ id: number }>(option.item_id);
+      if (next) {
+        db.prepare("UPDATE item_options SET is_chosen=0 WHERE item_id=?").run(option.item_id);
+        db.prepare("UPDATE item_options SET is_chosen=1 WHERE id=?").run(next.id);
+        db.prepare("UPDATE items SET selected_option_id=? WHERE id=?").run(next.id, option.item_id);
+      } else {
+        db.prepare("UPDATE items SET selected_option_id=NULL WHERE id=?").run(option.item_id);
+      }
+    });
+    remove();
+  });
   ipcMain.handle("options:choose", (_event, optionId: number) => {
     const option = db.prepare("SELECT item_id FROM item_options WHERE id=?").get<{ item_id: number }>(optionId);
     if (!option) throw new Error("Option no longer exists.");
