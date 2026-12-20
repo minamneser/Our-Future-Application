@@ -1,0 +1,5 @@
+# Upstream catalogs can be very large; use them locally without vendoring all sources.
+.agents/catalogs/
+
+# Agent Skills CLI state is project-specific but not required at runtime.
+skills-lock.json
