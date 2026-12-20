@@ -3,3 +3,13 @@
 
 # Agent Skills CLI state is project-specific but not required at runtime.
 skills-lock.json
+node_modules/
+out/
+dist/
+.vite/
+app_data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+__pycache__/
